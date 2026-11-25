@@ -2,6 +2,7 @@ package com.mall.mallproduct.spu.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.mall.common.result.Result;
+import com.mall.common.dto.PageResult;
 import com.mall.common.dto.ProductIndexDTO;
 import com.mall.mallproduct.spu.dto.SpuDTO;
 import com.mall.mallproduct.spu.dto.SpuQueryDTO;
@@ -10,8 +11,6 @@ import com.mall.mallproduct.spu.service.SpuService;
 import com.mall.mallproduct.spu.vo.SpuVO;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 /**
  * <p>描述: </p>
@@ -66,7 +65,18 @@ public class SpuController {
     }
 
     @GetMapping("/search")
-    public Result<List<ProductIndexDTO>> search() {
-        return Result.success(spuService.listForSearch());
+    public Result<PageResult<ProductIndexDTO>> search(
+            @RequestParam(defaultValue = "1") long page,
+            @RequestParam(defaultValue = "500") long size
+    ) {
+        return Result.success(spuService.listForSearch(page, size));
+    }
+
+    /**
+     * 查询单个商品的索引数据（增量同步用）
+     */
+    @GetMapping("/search/{id}")
+    public Result<ProductIndexDTO> searchById(@PathVariable Long id) {
+        return Result.success(spuService.getIndexById(id));
     }
 }

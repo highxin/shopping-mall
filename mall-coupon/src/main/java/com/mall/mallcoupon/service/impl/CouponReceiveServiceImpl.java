@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -36,6 +37,9 @@ public class CouponReceiveServiceImpl implements CouponReceiveService {
         CouponTemplate template = templateMapper.selectById(templateId);
         if (template == null) {
             throw new CouponException(CouponErrorCode.TEMPLATE_NOT_FOUND);
+        }
+        if(!Objects.equals(template.getIssueType(), IssueTypeEnum.RECEIVE.getCode())) {
+            throw new CouponException(CouponErrorCode.TEMPLATE_ISSUE_TYPE_ERROR);
         }
 
         LocalDateTime now = LocalDateTime.now();

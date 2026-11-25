@@ -2,6 +2,7 @@ package com.mall.mallproduct.spu.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.mall.common.dto.PageResult;
 import com.mall.common.dto.ProductIndexDTO;
 import com.mall.mallproduct.spu.dto.SpuDTO;
 import com.mall.mallproduct.spu.dto.SpuQueryDTO;
@@ -56,11 +57,21 @@ public interface SpuService extends IService<Spu> {
     void deleteSpu(Long id);
 
     /**
-     * 查询商品索引所需的全部数据
+     * 分页查询商品索引数据（全量同步用）
      *
-     * @return 商品索引数据列表
+     * @param page 页码
+     * @param size 每页数量
+     * @return 商品索引分页数据
      */
-    List<ProductIndexDTO> listForSearch();
+    PageResult<ProductIndexDTO> listForSearch(long page, long size);
+
+    /**
+     * 查询单个商品的索引数据（增量同步用）
+     *
+     * @param id 商品 SPU ID
+     * @return 商品索引数据，不存在时返回 null
+     */
+    ProductIndexDTO getIndexById(Long id);
 
 
 }

@@ -77,4 +77,15 @@ public interface CouponTemplateMapper extends BaseMapper<CouponTemplate> {
         """)
     List<CouponTemplateVO> selectCenter(@Param("userId") Long userId,
                                         @Param("now") LocalDateTime now);
+
+    @Update("""
+        UPDATE coupon_template
+           SET remaining_stock = remaining_stock - 1,
+               version = version + 1,
+               update_time = NOW(3)
+         WHERE id = #{templateId}
+           AND remaining_stock > 0
+        """)
+    int decreaseStockForSeckill(@Param("templateId") Long templateId);
+
 }

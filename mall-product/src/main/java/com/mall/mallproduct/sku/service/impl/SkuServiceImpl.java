@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.mall.common.dto.SkuStockDTO;
 import com.mall.common.exception.BusinessException;
 import com.mall.common.utils.HashUtils;
+import com.mall.mallproduct.mq.ProductIndexMqSender;
 import com.mall.mallproduct.sku.dto.*;
 import com.mall.mallproduct.sku.vo.SkuDetailVO;
 import com.mall.mallproduct.sku.vo.SkuVO;
@@ -35,12 +36,14 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
 
     private final SkuSpecMapper skuSpecMapper;
     private final SkuMapper skuMapper;
+    private final ProductIndexMqSender productIndexMqSender;
 
-    public SkuServiceImpl(SpuMapper spuMapper, SpecValueMapper specValueMapper, SkuSpecMapper skuSpecMapper, SkuMapper skuMapper) {
+    public SkuServiceImpl(SpuMapper spuMapper, SpecValueMapper specValueMapper, SkuSpecMapper skuSpecMapper, SkuMapper skuMapper, ProductIndexMqSender productIndexMqSender) {
         this.spuMapper = spuMapper;
         this.specValueMapper = specValueMapper;
         this.skuSpecMapper = skuSpecMapper;
         this.skuMapper = skuMapper;
+        this.productIndexMqSender = productIndexMqSender;
     }
 
     @Override
@@ -57,6 +60,8 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
         skuSpecMapper.delete(wrapper);
         // 删除SKU
         removeById(id);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(sku.getSpuId());
     }
 
     @Override
@@ -101,6 +106,8 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
         for(SkuSpec skuSpec : skuSpecs){
             skuSpecMapper.insert(skuSpec);
         }
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(existSku.getSpuId());
     }
 
     @Override
@@ -123,6 +130,8 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
         String hash = HashUtils.generateSkuHash(skuDTO.getSpecValueIds());
         sku.setSpecHash(hash);
         save(sku);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(sku.getSpuId());
 
         Long skuId = sku.getId();
         // 获取SKU对应规格值的ID[1,3]
@@ -176,6 +185,8 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
         }
         sku.setStatus(dto.getStatus());
         updateById(sku);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(sku.getSpuId());
     }
 
     @Override
@@ -186,6 +197,8 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
         }
         sku.setStock(skuStockDTO.getQuantity());
         updateById(sku);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(sku.getSpuId());
     }
 
     @Transactional
@@ -193,11 +206,17 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
     public void deductStock(List<SkuStockDTO> list) {
         for(SkuStockDTO dto : list){
             System.out.println("扣减 skuId=" + dto.getSkuId() + " quantity=" + dto.getQuantity());
+            Sku sku = getById(dto.getSkuId());
+            if (sku == null) {
+                throw new BusinessException("SKU不存在");
+            }
             int rows = skuMapper.deductStock(dto.getSkuId(),dto.getQuantity());
             System.out.println("影响行数 rows=" + rows);
             if(rows<=0){
                 throw new BusinessException("扣减库存失败");
             }
+            // 同步商品索引
+            productIndexMqSender.sendIndexUpsert(sku.getSpuId());
         }
     }
 
@@ -205,10 +224,16 @@ public class SkuServiceImpl extends ServiceImpl<SkuMapper, Sku> implements SkuSe
     @Override
     public void addStock(List<SkuStockDTO> list) {
         for(SkuStockDTO dto : list){
+            Sku sku = getById(dto.getSkuId());
+            if (sku == null) {
+                throw new BusinessException("SKU不存在");
+            }
             int rows = skuMapper.addStock(dto.getSkuId(),dto.getQuantity());
             if(rows<=0){
                 throw new BusinessException("回补库存失败");
             }
+            // 同步商品索引
+            productIndexMqSender.sendIndexUpsert(sku.getSpuId());
         }
     }
 

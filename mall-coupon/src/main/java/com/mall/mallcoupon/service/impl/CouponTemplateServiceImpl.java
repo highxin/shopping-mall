@@ -13,6 +13,7 @@ import com.mall.mallcoupon.enums.TemplateStatusEnum;
 import com.mall.mallcoupon.mapper.CouponTemplateMapper;
 import com.mall.mallcoupon.service.CouponTemplateService;
 import com.mall.mallcoupon.vo.CouponTemplateVO;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,7 +31,11 @@ import java.time.LocalDateTime;
  * @since 2026/10/26
  */
 @Service
+@RequiredArgsConstructor
 public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper, CouponTemplate> implements CouponTemplateService {
+
+
+    private final CouponSeckillStockService seckillStockService;
 
     @Override
     public Long create(CouponTemplateCreateDTO dto) {
@@ -90,6 +95,14 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
         if (!updated) {
             throw new CouponException("发布失败，请重试");
         }
+        /*
+          发布后，初始化秒杀库存
+          warmUp 是 Redis 写操作，不受数据库事务保护。
+          如果 publish 的数据库事务最后回滚，Redis 里会留下一个“已预热但未发布”的库存 key。
+          生产建议把预热放到事务提交后的事件里（@TransactionalEventListener(AFTER_COMMIT)），
+          或者在 key 上带模板版本号，发布失败时删除。教学版为了直观先放在 publish 里
+         */
+        seckillStockService.warmUp(template);
     }
 
     @Override

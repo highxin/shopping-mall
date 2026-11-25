@@ -15,3 +15,6 @@ spring:
         namespace: cloud-mall
       config:
         namespace: cloud-mall
+
+rocketmq:
+  name-server: 192.168.100.128:9876

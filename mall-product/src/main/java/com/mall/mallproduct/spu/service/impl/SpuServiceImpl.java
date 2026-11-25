@@ -9,6 +9,8 @@ import com.mall.common.exception.BusinessException;
 import com.mall.mallproduct.category.entity.Category;
 import com.mall.mallproduct.category.service.CategoryService;
 import com.mall.common.dto.ProductIndexDTO;
+import com.mall.common.dto.PageResult;
+import com.mall.mallproduct.mq.ProductIndexMqSender;
 import com.mall.mallproduct.product.entity.Brand;
 import com.mall.mallproduct.product.service.BrandService;
 import com.mall.mallproduct.sku.entity.Sku;
@@ -24,7 +26,9 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,14 +44,18 @@ import java.util.stream.Collectors;
  */
 @Service
 public class SpuServiceImpl extends ServiceImpl<SpuMapper, Spu> implements SpuService {
+    private static final int SKU_QUERY_BATCH_SIZE = 500;
+
     private final BrandService brandService;
     private final CategoryService categoryService;
     private final SkuService skuService;
+    private final ProductIndexMqSender productIndexMqSender;
 
-    public SpuServiceImpl(BrandService brandService, CategoryService categoryService, SkuService skuService) {
+    public SpuServiceImpl(BrandService brandService, CategoryService categoryService, SkuService skuService, ProductIndexMqSender productIndexMqSender) {
         this.brandService = brandService;
         this.categoryService = categoryService;
         this.skuService = skuService;
+        this.productIndexMqSender = productIndexMqSender;
     }
 
     @Override
@@ -62,6 +70,8 @@ public class SpuServiceImpl extends ServiceImpl<SpuMapper, Spu> implements SpuSe
             spu.setStatus(StatusEnum.SELL_DOWN.getCode());
         }
         save(spu);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(spu.getId());
     }
 
     @Override
@@ -127,6 +137,8 @@ public class SpuServiceImpl extends ServiceImpl<SpuMapper, Spu> implements SpuSe
             spu.setStatus(oldStatus);
         }
         updateById(spu);
+        // 同步商品索引
+        productIndexMqSender.sendIndexUpsert(spu.getId());
     }
 
     @Override
@@ -136,6 +148,8 @@ public class SpuServiceImpl extends ServiceImpl<SpuMapper, Spu> implements SpuSe
             throw new BusinessException("SPU不存在");
         }
         removeById(id);
+        // 同步删除商品索引
+        productIndexMqSender.sendIndexDelete(id);
     }
 
     /**
@@ -156,67 +170,105 @@ public class SpuServiceImpl extends ServiceImpl<SpuMapper, Spu> implements SpuSe
     }
 
     @Override
-    public List<ProductIndexDTO> listForSearch() {
+    public PageResult<ProductIndexDTO> listForSearch(long page, long size) {
 
-        // 1. 查询所有未删除的 SPU
-        List<Spu> spuList = list();
+        // 1. 分页查询未删除的 SPU（只取索引需要的列）
+        LambdaQueryWrapper<Spu> spuWrapper = new LambdaQueryWrapper<>();
+        spuWrapper.select(
+                        Spu::getId,
+                        Spu::getName,
+                        Spu::getImage,
+                        Spu::getBrandId,
+                        Spu::getCategoryId,
+                        Spu::getDescription,
+                        Spu::getStatus
+                )
+                .orderByAsc(Spu::getId);
+        IPage<Spu> spuPage = page(new Page<>(page, size), spuWrapper);
 
+        List<Spu> spuList = spuPage.getRecords();
         if (spuList.isEmpty()) {
-            return Collections.emptyList();
+            return PageResult.empty(page, size);
         }
 
-        // 2. 获取所有 SPU ID
+        // 2. 分批查询这些 SPU 对应的上架 SKU，避免一次性 IN 过多
         List<Long> spuIds = spuList.stream()
                 .map(Spu::getId)
                 .collect(Collectors.toList());
+        Map<Long, List<Sku>> skuMap = new HashMap<>();
+        for (int from = 0; from < spuIds.size(); from += SKU_QUERY_BATCH_SIZE) {
+            List<Long> batch = spuIds.subList(
+                    from, Math.min(from + SKU_QUERY_BATCH_SIZE, spuIds.size())
+            );
+            List<Sku> batchSkus = skuService.list(
+                    new LambdaQueryWrapper<Sku>()
+                            .select(Sku::getSpuId, Sku::getPrice, Sku::getStock)
+                            .in(Sku::getSpuId, batch)
+                            .eq(Sku::getStatus, StatusEnum.SELL_UP.getCode())
+            );
+            for (Sku sku : batchSkus) {
+                skuMap.computeIfAbsent(sku.getSpuId(), key -> new ArrayList<>()).add(sku);
+            }
+        }
 
-        // 3. 一次性查询这些 SPU 对应的 SKU
-        List<Sku> skuList = skuService.list(
-                new LambdaQueryWrapper<Sku>()
-                        .in(Sku::getSpuId, spuIds)
-        );
-
-        // 4. 按 SPU ID 分组
-        Map<Long, List<Sku>> skuMap = skuList.stream()
-                .filter(sku -> Objects.equals(sku.getStatus(), StatusEnum.SELL_UP.getCode()))
-                .collect(Collectors.groupingBy(Sku::getSpuId));
-
-        // 5. 将 SPU 和 SKU 汇总成商品索引数据
-        return spuList.stream()
-                .map(spu -> {
-                    ProductIndexDTO dto = new ProductIndexDTO();
-
-                    BeanUtils.copyProperties(spu, dto);
-
-                    List<Sku> skus = skuMap.getOrDefault(
-                            spu.getId(), Collections.emptyList()
-                    );
-
-                    if (!skus.isEmpty()) {
-                        dto.setMinPrice(skus.stream()
-                                .map(Sku::getPrice)
-                                .filter(Objects::nonNull)
-                                .min(BigDecimal::compareTo)
-                                .orElse(null));
-
-                        dto.setMaxPrice(skus.stream()
-                                .map(Sku::getPrice)
-                                .filter(Objects::nonNull)
-                                .max(BigDecimal::compareTo)
-                                .orElse(null));
-
-                        dto.setTotalStock(skus.stream()
-                                .map(Sku::getStock)
-                                .filter(Objects::nonNull)
-                                .mapToInt(Integer::intValue)
-                                .sum());
-                    } else {
-                        dto.setTotalStock(0);
-                    }
-
-                    return dto;
-                })
+        // 3. 将 SPU 和 SKU 汇总成分页的索引数据
+        List<ProductIndexDTO> records = spuList.stream()
+                .map(spu -> buildIndexDTO(spu, skuMap.getOrDefault(spu.getId(), Collections.emptyList())))
                 .collect(Collectors.toList());
+
+        PageResult<ProductIndexDTO> result = new PageResult<>();
+        result.setRecords(records);
+        result.setTotal(spuPage.getTotal());
+        result.setPageNum((int) page);
+        result.setPageSize((int) size);
+        return result;
+    }
+
+    @Override
+    public ProductIndexDTO getIndexById(Long id) {
+        Spu spu = getById(id);
+        if (spu == null) {
+            return null;
+        }
+        List<Sku> skus = skuService.list(
+                new LambdaQueryWrapper<Sku>()
+                        .select(Sku::getSpuId, Sku::getPrice, Sku::getStock)
+                        .eq(Sku::getSpuId, id)
+                        .eq(Sku::getStatus, StatusEnum.SELL_UP.getCode())
+        );
+        return buildIndexDTO(spu, skus);
+    }
+
+    /**
+     * 将 SPU 及其上架 SKU 汇总成商品索引数据
+     */
+    private ProductIndexDTO buildIndexDTO(Spu spu, List<Sku> skus) {
+        ProductIndexDTO dto = new ProductIndexDTO();
+        BeanUtils.copyProperties(spu, dto);
+
+        if (skus.isEmpty()) {
+            dto.setTotalStock(0);
+            return dto;
+        }
+
+        dto.setMinPrice(skus.stream()
+                .map(Sku::getPrice)
+                .filter(Objects::nonNull)
+                .min(BigDecimal::compareTo)
+                .orElse(null));
+
+        dto.setMaxPrice(skus.stream()
+                .map(Sku::getPrice)
+                .filter(Objects::nonNull)
+                .max(BigDecimal::compareTo)
+                .orElse(null));
+
+        dto.setTotalStock(skus.stream()
+                .map(Sku::getStock)
+                .filter(Objects::nonNull)
+                .mapToInt(Integer::intValue)
+                .sum());
+        return dto;
     }
 
 }
