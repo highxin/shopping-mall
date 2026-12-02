@@ -3,6 +3,7 @@ package com.mall.mallcoupon.service.impl;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.mall.mallcoupon.event.CouponTemplateUpdatedEvent;
 import com.mall.mallcoupon.exception.CouponException;
 import com.mall.mallcoupon.dto.CouponTemplateCreateDTO;
 import com.mall.mallcoupon.dto.CouponTemplateUpdateDTO;
@@ -15,11 +16,11 @@ import com.mall.mallcoupon.service.CouponTemplateService;
 import com.mall.mallcoupon.vo.CouponTemplateVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDateTime;
 
 /**
@@ -37,6 +38,10 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
 
     private final CouponSeckillStockService seckillStockService;
 
+    private final CouponTemplateCacheService cacheService;
+
+    private final ApplicationEventPublisher eventPublisher;
+
     @Override
     public Long create(CouponTemplateCreateDTO dto) {
         validate(dto);
@@ -45,6 +50,7 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
         template.setRemainingStock(dto.getTotalStock());
         template.setStatus(TemplateStatusEnum.DRAFT.getCode());
         save(template);
+        eventPublisher.publishEvent(new CouponTemplateUpdatedEvent(template.getId()));
         return template.getId();
     }
 
@@ -64,6 +70,7 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
         // 草稿阶段允许调整总量，剩余量跟着重置
         update.setRemainingStock(dto.getTotalStock());
         updateById(update);
+        eventPublisher.publishEvent(new CouponTemplateUpdatedEvent(update.getId()));
     }
 
     @Override
@@ -103,6 +110,7 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
           或者在 key 上带模板版本号，发布失败时删除。教学版为了直观先放在 publish 里
          */
         seckillStockService.warmUp(template);
+        eventPublisher.publishEvent(new CouponTemplateUpdatedEvent(template.getId()));
     }
 
     @Override
@@ -125,6 +133,7 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
         if (!updated) {
             throw new CouponException("下架失败，请重试");
         }
+        eventPublisher.publishEvent(new CouponTemplateUpdatedEvent(id));
     }
 
     @Override
@@ -140,11 +149,11 @@ public class CouponTemplateServiceImpl extends ServiceImpl<CouponTemplateMapper,
 
     @Override
     public CouponTemplateVO detail(Long id) {
-        CouponTemplate template = getById(id);
-        if (template == null) {
+        CouponTemplateVO vo = cacheService.get(id);
+        if (vo == null) {
             throw new CouponException(CouponErrorCode.TEMPLATE_NOT_FOUND);
         }
-        return toVO(template);
+        return vo;
     }
 
     /**
